@@ -1,0 +1,95 @@
+# A sample app with a std.security browser sign-in (from volang's secure-notes example): POST /sign-in
+# with the form sets the session cookie, GET /me needs a signed-in user and answers its identity.
+import std.crypto;
+import std.http;
+import std.option;
+import std.security;
+import std.web;
+
+export record Store {
+    accounts: list[security.Account];
+    sessions: map[str, security.Session];
+}
+
+# One account: bo, password "battery staple".
+export fn setup() -> result[Store] {
+    let bo = new security.Account {
+        name: "bo",
+        password_hash: "pbkdf2-sha256$600000$JHYIxSZdk6ODb4GRlgJqEw==$2UN9Xlv7xIMaLnA3Akcy0IgjR+84+WrizeRpof9gzzo=",
+        roles: new list[str],
+        enabled: true
+    };
+    return ok(new Store { accounts: [bo], sessions: new map[str, security.Session] });
+}
+
+fn find_account(store: Store, name: str) -> result[option.Option[security.Account]] {
+    for a in store.accounts {
+        if a.name == name {
+            return ok(option.Option.some(a));
+        }
+    }
+    return ok(option.Option.none);
+}
+
+fn browsers() -> security.Browser[Store, uses clock, entropy] {
+    return new security.Browser {
+        find_account: find_account,
+        keep: fn(store, s) {
+            set store.sessions[s.key] = s;
+            return ok();
+        },
+        find: fn(store, key) {
+            if has(store.sessions, key) {
+                return ok(option.Option.some(store.sessions[key]));
+            }
+            return ok(option.Option.none);
+        },
+        end: fn(store, key) {
+            remove(store.sessions, key);
+            return ok();
+        },
+        random: crypto.random_bytes,
+        sign_in: "/sign-in",
+        sign_out: "/sign-out",
+        lifetime_ms: 3600 * 1000,
+        origin: ""
+    };
+}
+
+# /sign-in and /sign-out for browsers, and /me for a signed-in user.
+export fn signin_app() -> web.App[Store, uses clock, entropy] {
+    let rules = [
+        security.rule_for(["POST"], "/sign-in", security.Access.anyone),
+        security.rule_for(["POST"], "/sign-out", security.Access.anyone),
+        security.rule("/me", security.Access.signed_in)
+    ];
+    let ways: list[security.Way[Store, uses clock, entropy]] = [security.browser(browsers())];
+    let p = security.policy(rules, ways, fn() => now_ms());
+    let routes: list[web.Route[Store, uses clock, entropy]] = security.browser_routes(
+        browsers(),
+        p
+    );
+    push(routes, web.on_request("GET", "/me", me));
+    return new web.App {
+        routes: routes,
+        steps: [security.secure(p)],
+        errors: new list[web.ErrorStatus]
+    };
+}
+
+fn me(store: Store, r: http.Request, v: map[str, str]) -> result[http.Response] {
+    for h in r.headers {
+        if h.name == "X-Identity" {
+            return ok(new http.Response {
+                status: 200,
+                headers: new list[http.Header],
+                body: h.value
+            });
+        }
+    }
+    return ok(new http.Response {
+        status: 500,
+        headers: new list[http.Header],
+        body: "no identity"
+    });
+}

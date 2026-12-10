@@ -1,0 +1,94 @@
+# The sample app the package's tests serve: items in a database, timing routes, cookies and echoes.
+import std.http;
+import std.process;
+import std.sqlite;
+import std.web;
+
+# The routes that wait run sleep: real time, as vo test fixes the clock.
+export effects Sleeps = process("sleep");
+
+export record Items[D: effects] {
+    db: sqlite.Database[uses D];
+}
+
+record Item {
+    id: int;
+    text: str;
+}
+
+record NewItem {
+    body: ItemText;
+}
+
+record ItemText {
+    @size(1, 200)
+    text: str;
+}
+
+# GET and POST /items, /health, /slow (300 ms), /sleep (11 s: real time, as vo test fixes the clock), /set?NAME=VALUE, /clear?NAME,
+# /echo-cookies, /echo-type and /echo-header (X-Test).
+export fn sample_app[D: effects]() -> web.App[Items[uses D], uses D, Sleeps] {
+    let checks: list[web.HealthCheck[Items[uses D], uses D, Sleeps]] = [];
+    return web.web_app([
+        web.on_get("/items", list_items),
+        web.on_post("/items", add_item),
+        web.on_request("GET", "/slow", fn(c, r, v) => wait("0.3")),
+        web.on_request("GET", "/sleep", fn(c, r, v) => wait("11")),
+        web.on_request("GET", "/set", set_cookie),
+        web.on_request("GET", "/clear", clear_cookie),
+        web.on_request("GET", "/echo-cookies", fn(c, r, v) => ok(plain(header(r, "cookie")))),
+        web.on_request("GET", "/echo-type", fn(c, r, v) => ok(plain(header(r, "content-type")))),
+        web.on_request("POST", "/echo-type", fn(c, r, v) => ok(plain(header(r, "content-type")))),
+        web.on_request("GET", "/echo-header", fn(c, r, v) => ok(plain(header(r, "x-test")))),
+        web.health_route(checks)
+    ]);
+}
+
+# A setup with a fresh database in memory.
+export fn memory() -> result[Items] {
+    let db = sqlite.open_memory();
+    let sql = sqlite.sql("create table items (id integer primary key, text text not null)");
+    let _ = try sqlite.exec(db, sql, new list[sqlite.Value]);
+    return ok(new Items { db: db });
+}
+
+fn list_items[D: effects](app: Items[uses D], input: web.NoInput) -> result[http.Response] uses D {
+    let sql = sqlite.sql("select id, text from items order by id");
+    let found: list[Item] = try sqlite.query_as(app.db, sql, new list[sqlite.Value]);
+    return ok(web.json_reply(200, found));
+}
+
+fn add_item[D: effects](app: Items[uses D], input: NewItem) -> result[http.Response] uses D {
+    let sql = sqlite.sql("insert into items (text) values (?) returning id, text");
+    let added: list[Item] = try sqlite.query_as(app.db, sql, [sqlite.Value.text(input.body.text)]);
+    return ok(web.created("/items/" + str(added[0].id), added[0]));
+}
+
+fn plain(body: str) -> http.Response {
+    return new http.Response { status: 200, headers: new list[http.Header], body: body };
+}
+
+fn wait(seconds: str) -> result[http.Response] uses Sleeps {
+    let _ = try process.run("sleep", [seconds]);
+    return ok(plain("waited"));
+}
+
+# The value of the request's header called name (lower case), or "".
+fn header(r: http.Request, name: str) -> str {
+    for h in r.headers {
+        if lower(h.name) == name {
+            return h.value;
+        }
+    }
+    return "";
+}
+
+fn set_cookie[C](c: C, r: http.Request, v: map[str, str]) -> result[http.Response] {
+    let parts = split(r.query, "=");
+    return web.with_cookie(plain("set"), web.cookie(parts[0], parts[1]));
+}
+
+fn clear_cookie[C](c: C, r: http.Request, v: map[str, str]) -> result[http.Response] {
+    let cleared = new http.Header { name: "Set-Cookie", value: r.query + "=; Max-Age=0; Path=/" };
+    return ok(new http.Response { status: 200, headers: [cleared], body: "cleared" });
+}

@@ -1,0 +1,227 @@
+# End-to-end tests of std.web apps: the app's real server on a port the system picks, and real HTTP.
+#
+#     import e2e.server;
+#
+#     test "items over HTTP" uses net("localhost"), serve("0") {
+#         expect_eq(server.with_app(setup, app, fn(s) {
+#             expect_eq(server.post(s, "/items", `{"text": "milk"}`).status, 201);
+#             expect_eq(server.get(s, "/items").status, 200);
+#         }), ok());
+#     }
+#
+# Requests give an Answer, never a result: a request that got no answer has status 0 and its error.
+# A Server keeps the cookies its answers set, as a browser does; session(s) is another client.
+import std.http;
+import std.tcp;
+import std.web;
+import std.workers;
+
+# Each request's time limit.
+const limit_ms = 10000;
+
+# A running server, as a client of it: base is "http://localhost:PORT"; cookies are the client's.
+#     new Server { base: "http://localhost:8000", port: 8000, cookies: new map[str, str] }.port is 8000
+export record Server {
+    base: str;
+    port: int;
+    cookies: map[str, str];
+}
+
+# What a request got: the response, or status 0 and why there was none.
+#     new Answer { status: 0, headers: new list[http.Header], body: "", error: "timed out" }.status is 0
+export record Answer {
+    status: int;
+    headers: list[http.Header];
+    body: str;
+    error: str;
+}
+
+# Serves app with one worker on a port the system picks, runs scenario with the server, stops it: ok(), or err when setup fails (the scenario does not run) or serving failed. One worker, so that a setup in memory is one store.
+#     with_app_workers(fn() => ok(0), web.web_app(new list[web.Route[int]]), 0, fn(s) { print(s.base); }) == err("workers must be 1 to 64") is true
+export fn with_app[C, E: effects, F: effects, G: effects](
+    setup: fn() -> result[C] uses F,
+    app: web.App[C, uses E],
+    scenario: fn(Server) uses G
+) -> result[void] uses serve("0"), E, F, G {
+    return with_app_workers(setup, app, 1, scenario);
+}
+
+# As with_app, with n worker processes (1 to 64): each runs setup, so their state is shared only through what setup opens (a file database).
+#     with_app_workers(fn() => ok(0), web.web_app(new list[web.Route[int]]), 65, fn(s) { print(s.base); }) == err("workers must be 1 to 64") is true
+export fn with_app_workers[C, E: effects, F: effects, G: effects](
+    setup: fn() -> result[C] uses F,
+    app: web.App[C, uses E],
+    n: int,
+    scenario: fn(Server) uses G
+) -> result[void] uses serve("0"), E, F, G {
+    if n < 1 or n > 64 {
+        return err("workers must be 1 to 64");
+    }
+    let _ = try map_err(setup(), fn(e) => "setup failed: " + e);
+    let l = try map_err(tcp.listen("0"), tcp.tcp_error_text);
+    let serving: fn(workers.Link[int, str]) uses serve, E, F = fn(link) {
+        match web.serve_app(tcp.serve_address(l), n, setup, app) {
+            case ok() {
+            }
+            case err(e) {
+                match workers.emit(link, e) {
+                    case ok() {
+                    }
+                    case err(_) {
+                    }
+                }
+            }
+        }
+    };
+    let w = try map_err(workers.start_worker(serving), fn(e) => "cannot start the server's worker");
+    scenario(new Server {
+        base: "http://localhost:" + str(l.port),
+        port: l.port,
+        cookies: new map[str, str]
+    });
+    let failed = workers.receive(w, workers.Wait.at_most(0));
+    workers.stop_worker(w);
+    tcp.close_listener(l);
+    match failed {
+        case ok(e) {
+            return err("serving failed: " + e);
+        }
+        case err(_) {
+            return ok();
+        }
+    }
+}
+
+# Another client of the same server, with no cookies: a second user.
+#     let jar = new map[str, str]; set jar["a"] = "1"; len(session(new Server { base: "http://localhost:1", port: 1, cookies: jar }).cookies) is 0
+export fn session(s: Server) -> Server {
+    return new Server { base: s.base, port: s.port, cookies: new map[str, str] };
+}
+
+# GET path (from "/").
+#     get(new Server { base: "http://localhost:1", port: 1, cookies: new map[str, str] }, "x").status is 0
+export fn get(s: Server, path: str) -> Answer uses net("localhost") {
+    return call_with(s, "GET", path, new list[http.Header], "");
+}
+
+# POST body (JSON) to path.
+#     post(new Server { base: "http://localhost:1", port: 1, cookies: new map[str, str] }, "x", "{}").error is "the path must start with /"
+export fn post(s: Server, path: str, body: str) -> Answer uses net("localhost") {
+    return call_with(s, "POST", path, new list[http.Header], body);
+}
+
+# PUT body (JSON) to path.
+#     put(new Server { base: "http://localhost:1", port: 1, cookies: new map[str, str] }, "x", "{}").status is 0
+export fn put(s: Server, path: str, body: str) -> Answer uses net("localhost") {
+    return call_with(s, "PUT", path, new list[http.Header], body);
+}
+
+# PATCH body (JSON) to path.
+#     patch(new Server { base: "http://localhost:1", port: 1, cookies: new map[str, str] }, "x", "{}").status is 0
+export fn patch(s: Server, path: str, body: str) -> Answer uses net("localhost") {
+    return call_with(s, "PATCH", path, new list[http.Header], body);
+}
+
+# DELETE path, with a body when not "".
+#     delete(new Server { base: "http://localhost:1", port: 1, cookies: new map[str, str] }, "x", "").status is 0
+export fn delete(s: Server, path: str, body: str) -> Answer uses net("localhost") {
+    return call_with(s, "DELETE", path, new list[http.Header], body);
+}
+
+# Any method.
+#     call(new Server { base: "http://localhost:1", port: 1, cookies: new map[str, str] }, "GET", "x", "").status is 0
+export fn call(s: Server, method: str, path: str, body: str) -> Answer uses net("localhost") {
+    return call_with(s, method, path, new list[http.Header], body);
+}
+
+# Any method with headers, in their order. A body of POST, PUT or PATCH is sent as application/json unless headers give a Content-Type; the client's cookies go in a Cookie header, and the answer's Set-Cookie headers change them. The request waits at most 10 s.
+#     call_with(new Server { base: "http://localhost:1", port: 1, cookies: new map[str, str] }, "GET", "", new list[http.Header], "").error is "the path must start with /"
+export fn call_with(
+    s: Server,
+    method: str,
+    path: str,
+    headers: list[http.Header],
+    body: str
+) -> Answer uses net("localhost") {
+    if find(path, "/") != 0 {
+        return no_answer("the path must start with /");
+    }
+    match http.send(
+        method,
+        s.base + path,
+        request_headers(s, method, headers, body),
+        body,
+        limit_ms
+    ) {
+        case ok(r) {
+            keep_cookies(s, r.headers);
+            return new Answer { status: r.status, headers: r.headers, body: r.body, error: "" };
+        }
+        case err(e) {
+            return no_answer(e);
+        }
+    }
+}
+
+# headers, then a JSON Content-Type for a body that has none, then the client's cookies (by name).
+fn request_headers(
+    s: Server,
+    method: str,
+    headers: list[http.Header],
+    body: str
+) -> list[http.Header] {
+    let sent = slice(headers, 0, len(headers));
+    let has_type = len(header_values(headers, "content-type")) > 0;
+    if body != "" and (method == "POST" or method == "PUT" or method == "PATCH") and not has_type {
+        push(sent, new http.Header { name: "Content-Type", value: "application/json" });
+    }
+    if len(s.cookies) > 0 {
+        let names = keys(s.cookies);
+        sort(names);
+        let pairs = new list[str];
+        for name in names {
+            push(pairs, name + "=" + s.cookies[name]);
+        }
+        push(sent, new http.Header { name: "Cookie", value: join(pairs, "; ") });
+    }
+    return sent;
+}
+
+fn no_answer(error: str) -> Answer {
+    return new Answer { status: 0, headers: new list[http.Header], body: "", error: error };
+}
+
+# The values of the headers called name (lower case), in their order.
+fn header_values(headers: list[http.Header], name: str) -> list[str] {
+    let found = new list[str];
+    for h in headers {
+        if lower(h.name) == name {
+            push(found, h.value);
+        }
+    }
+    return found;
+}
+
+# Each Set-Cookie sets its name=value, last one wins; Max-Age=0 removes it. Other attributes are not kept.
+# ponytail: one host and a test's own clock, so Path, Domain and Expires are ignored; add them when a test needs path-scoped cookies.
+fn keep_cookies(s: Server, headers: list[http.Header]) {
+    for line in header_values(headers, "set-cookie") {
+        let parts = split(line, ";");
+        let eq = find(parts[0], "=");
+        if eq > 0 {
+            let name = trim(slice(parts[0], 0, eq));
+            let value = trim(slice(parts[0], eq + 1, len(parts[0])));
+            var gone = false;
+            for part in slice(parts, 1, len(parts)) {
+                if lower(trim(part)) == "max-age=0" {
+                    set gone = true;
+                }
+            }
+            if gone {
+                remove(s.cookies, name);
+            } else {
+                set s.cookies[name] = value;
+            }
+        }
+    }
+}
