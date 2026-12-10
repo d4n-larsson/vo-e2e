@@ -25,7 +25,7 @@ record ItemText {
     text: str;
 }
 
-# GET and POST /items, /health, /slow (300 ms), /sleep (11 s: real time, as vo test fixes the clock), /set?NAME=VALUE, /clear?NAME,
+# GET and POST /items, /health, /slow (300 ms), /sleep (6 s: real time, as vo test fixes the clock), /set?NAME=VALUE, /clear?NAME,
 # /echo-cookies, /echo-type and /echo-header (X-Test).
 export fn sample_app[D: effects]() -> web.App[Items[uses D], uses D, Sleeps] {
     let checks: list[web.HealthCheck[Items[uses D], uses D, Sleeps]] = [];
@@ -33,7 +33,7 @@ export fn sample_app[D: effects]() -> web.App[Items[uses D], uses D, Sleeps] {
         web.on_get("/items", list_items),
         web.on_post("/items", add_item),
         web.on_request("GET", "/slow", fn(c, r, v) => wait("0.3")),
-        web.on_request("GET", "/sleep", fn(c, r, v) => wait("11")),
+        web.on_request("GET", "/sleep", fn(c, r, v) => wait("6")),
         web.on_request("GET", "/set", set_cookie),
         web.on_request("GET", "/clear", clear_cookie),
         web.on_request("GET", "/echo-cookies", fn(c, r, v) => ok(plain(header(r, "cookie")))),

@@ -1,0 +1,171 @@
+# The package's requirements (vo.spec), proved against the sample apps over real HTTP.
+#   vo test main.vo          in tests/, after `vo package main.vo e2e ../src` (tests/e2e.py does both)
+#   vo spec status main.vo   where each requirement stands
+import e2e.server;
+import sample.app;
+import sample.signin;
+import std.http;
+
+fn no_db() -> result[app.Items] {
+    return err("no db");
+}
+
+@spec("FR-001", "FR-003")
+test "items over HTTP" uses net("localhost"), serve("0"), app.Sleeps {
+    expect_eq(
+        server.with_app(app.memory, app.sample_app(), fn(s) {
+            expect(s.port > 0);
+            expect_eq(s.base, "http://localhost:" + str(s.port));
+            let added = server.post(s, "/items", `{"text": "milk"}`);
+            expect_eq(added.status, 201);
+            expect_eq(added.error, "");
+            expect(len(added.headers) > 0);
+            let listed = server.get(s, "/items");
+            expect_eq(listed.status, 200);
+            expect_eq(listed.body, `[{"id":1,"text":"milk"}]`);
+        }),
+        ok()
+    );
+}
+
+@spec("FR-002")
+test "a setup that fails is the result, and the scenario does not run" uses serve("0"), app.Sleeps {
+    let ran: map[str, bool] = new map[str, bool];
+    expect_eq(
+        server.with_app(no_db, app.sample_app(), fn(s) {
+            set ran["yes"] = true;
+        }),
+        err("setup failed: no db")
+    );
+    expect_eq(len(ran), 0);
+}
+
+@spec("FR-004")
+test "a path without / is not sent" uses net("localhost"), serve("0"), app.Sleeps {
+    expect_eq(
+        server.with_app(app.memory, app.sample_app(), fn(s) {
+            let a = server.get(s, "items");
+            expect_eq(a.status, 0);
+            expect_eq(a.error, "the path must start with /");
+            expect_eq(server.get(s, "/items").body, "[]");
+        }),
+        ok()
+    );
+}
+
+@spec("FR-005")
+test "a request with no answer in 5 s is status 0, and the test goes on"
+    uses net("localhost"), serve("0"), app.Sleeps {
+    expect_eq(
+        server.with_app(app.memory, app.sample_app(), fn(s) {
+            let a = server.get(s, "/sleep");
+            expect_eq(a.status, 0);
+            expect(find(a.error, "timed out") >= 0);
+            expect_eq(server.get(s, "/health").status, 200);
+        }),
+        ok()
+    );
+}
+
+@spec("FR-006")
+test "bodies are JSON unless the headers say otherwise"
+    uses net("localhost"), serve("0"), app.Sleeps {
+    expect_eq(
+        server.with_app(app.memory, app.sample_app(), fn(s) {
+            expect_eq(server.post(s, "/echo-type", "{}").body, "application/json");
+            expect_eq(server.get(s, "/echo-type").body, "");
+            let own = [new http.Header { name: "content-type", value: "text/plain" }];
+            expect_eq(server.call_with(s, "POST", "/echo-type", own, "x").body, "text/plain");
+        }),
+        ok()
+    );
+}
+
+@spec("FR-007")
+test "call_with sends its headers" uses net("localhost"), serve("0"), app.Sleeps {
+    expect_eq(
+        server.with_app(app.memory, app.sample_app(), fn(s) {
+            let mine = [new http.Header { name: "X-Test", value: "yes" }];
+            expect_eq(server.call_with(s, "GET", "/echo-header", mine, "").body, "yes");
+        }),
+        ok()
+    );
+}
+
+@spec("FR-008", "FR-009")
+test "cookies are kept per client" uses net("localhost"), serve("0"), app.Sleeps {
+    expect_eq(
+        server.with_app(app.memory, app.sample_app(), fn(s) {
+            let first = server.get(s, "/set?a=1");
+            let names = new list[str];
+            for h in first.headers {
+                push(names, lower(h.name));
+            }
+            expect(find(join(names, ","), "set-cookie") >= 0);
+            expect_eq(server.get(s, "/echo-cookies").body, "a=1");
+            let _ = server.get(s, "/set?b=2");
+            let _ = server.get(s, "/set?a=3");
+            expect_eq(server.get(s, "/echo-cookies").body, "a=3; b=2");
+            let _ = server.get(s, "/clear?a");
+            expect_eq(server.get(s, "/echo-cookies").body, "b=2");
+            let other = server.session(s);
+            expect_eq(server.get(other, "/echo-cookies").body, "");
+            let _ = server.get(other, "/set?c=9");
+            expect_eq(server.get(s, "/echo-cookies").body, "b=2");
+            expect_eq(server.get(other, "/echo-cookies").body, "c=9");
+        }),
+        ok()
+    );
+}
+
+@spec("FR-010")
+test "a browser signs in through the cookie" uses net("localhost"), clock, serve("0"), entropy {
+    expect_eq(
+        server.with_app(signin.setup, signin.signin_app(), fn(s) {
+            expect_eq(server.get(s, "/me").status, 401);
+            let form = [
+                new http.Header {
+                    name: "Content-Type",
+                    value: "application/x-www-form-urlencoded"
+                },
+                new http.Header { name: "Sec-Fetch-Site", value: "same-origin" }
+            ];
+            let body = "name=bo&password=battery+staple&next=%2Fme";
+            expect_eq(server.call_with(s, "POST", "/sign-in", form, body).status, 303);
+            let mine = server.get(s, "/me");
+            expect_eq(mine.status, 200);
+            expect(find(mine.body, "bo") >= 0);
+            expect_eq(server.get(server.session(s), "/me").status, 401);
+        }),
+        ok()
+    );
+}
+
+@spec("FR-011")
+test "four workers answer" uses net("localhost"), serve("0"), app.Sleeps {
+    expect_eq(
+        server.with_app_workers(app.memory, app.sample_app(), 4, fn(s) {
+            let statuses = concurrent_map([1, 2, 3, 4], 4, fn(i) => server.get(s, "/slow").status);
+            expect_eq(statuses, [200, 200, 200, 200]);
+        }),
+        ok()
+    );
+}
+
+@spec("FR-011")
+test "a worker count outside 1 to 64 is refused" uses serve("0"), app.Sleeps {
+    let ran: map[str, bool] = new map[str, bool];
+    expect_eq(
+        server.with_app_workers(app.memory, app.sample_app(), 0, fn(s) {
+            set ran["0"] = true;
+        }),
+        err("workers must be 1 to 64")
+    );
+    expect_eq(
+        server.with_app_workers(app.memory, app.sample_app(), 65, fn(s) {
+            set ran["65"] = true;
+        }),
+        err("workers must be 1 to 64")
+    );
+    expect_eq(len(ran), 0);
+}

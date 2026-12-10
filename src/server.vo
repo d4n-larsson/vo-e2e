@@ -16,8 +16,8 @@ import std.tcp;
 import std.web;
 import std.workers;
 
-# Each request's time limit.
-const limit_ms = 10000;
+# Each request's time limit: under vo test's 10 s for a test, so a hanging request is an answer, not a timed-out test.
+const limit_ms = 5000;
 
 # A running server, as a client of it: base is "http://localhost:PORT"; cookies are the client's.
 #     new Server { base: "http://localhost:8000", port: 8000, cookies: new map[str, str] }.port is 8000
@@ -134,7 +134,7 @@ export fn call(s: Server, method: str, path: str, body: str) -> Answer uses net(
     return call_with(s, method, path, new list[http.Header], body);
 }
 
-# Any method with headers, in their order. A body of POST, PUT or PATCH is sent as application/json unless headers give a Content-Type; the client's cookies go in a Cookie header, and the answer's Set-Cookie headers change them. The request waits at most 10 s.
+# Any method with headers, in their order. A body of POST, PUT or PATCH is sent as application/json unless headers give a Content-Type; the client's cookies go in a Cookie header, and the answer's Set-Cookie headers change them. The request waits at most 5 s.
 #     call_with(new Server { base: "http://localhost:1", port: 1, cookies: new map[str, str] }, "GET", "", new list[http.Header], "").error is "the path must start with /"
 export fn call_with(
     s: Server,

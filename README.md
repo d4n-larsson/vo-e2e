@@ -38,7 +38,7 @@ test "items over HTTP" uses net("localhost"), serve("0") {
   ...")` and the scenario doesn't run.
 - `get`, `post`, `put`, `patch`, `delete`, `call` and `call_with` (with headers) return an `Answer`
   with `status`, `headers`, `body` and `error`, never a `result`, because a test can't use `try`. A
-  request that gets no answer within 10 s has status 0, and `error` says why.
+  request that gets no answer within 5 s has status 0, and `error` says why.
 - A body sent with POST, PUT or PATCH is JSON (`Content-Type: application/json`) unless your headers
   say otherwise.
 - `s.base` (`http://localhost:PORT`) and `s.port` are there for other clients: `std.websocket`,
@@ -98,9 +98,18 @@ the test, not the app: run the tests live after changing the app.
 
 ## Tests
 
+The package's requirements are in `vo.spec`. `tests/main.vo` proves them against the apps in
+`tests/sample/`, and `vo spec status tests/main.vo` reports each one. `tests/e2e.py` pins this
+checkout's `src/` in `tests/`, runs that, and checks what a vo test cannot see from inside:
+- nothing is left behind after a failing test
+- two runs at once both pass
+- the workers' timing
+- speed
+- the docs' examples
+- this README's test
+- replay
+
 ```text
 VO=path/to/vo python3 tests/e2e.py           # every group
-VO=path/to/vo python3 tests/e2e.py --quick   # fewer runs, without the 10 s timeout group
+VO=path/to/vo python3 tests/e2e.py --quick   # fewer paired runs
 ```
-
-The tests run against `tests/sample/` apps and a `vo init web` project.

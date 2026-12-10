@@ -1,2 +1,4 @@
 .idea/
 __pycache__/
+tests/vo.packages
+tests/vo.effects
