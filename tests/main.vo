@@ -169,3 +169,21 @@ test "a worker count outside 1 to 64 is refused" uses serve("0"), app.Sleeps {
     );
     expect_eq(len(ran), 0);
 }
+
+@spec("FR-012")
+test "a background beside the server"
+    uses file.read("home:e2e/"), file.write("home:e2e/"), net("localhost"), serve("0"), app.Sleeps {
+    expect_eq(
+        server.with_app_background(app.kept, app.sample_app(), app.note, fn(s) {
+            var found = server.get(s, "/items").body;
+            for _ in 0..20 {
+                if found == "[]" {
+                    let _ = server.get(s, "/slow");
+                    set found = server.get(s, "/items").body;
+                }
+            }
+            expect_eq(found, `[{"id":1,"text":"from the background"}]`);
+        }),
+        ok()
+    );
+}

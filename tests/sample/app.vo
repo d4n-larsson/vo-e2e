@@ -1,4 +1,5 @@
 # The sample app the package's tests serve: items in a database, timing routes, cookies and echoes.
+import std.fs;
 import std.http;
 import std.process;
 import std.sqlite;
@@ -42,6 +43,34 @@ export fn sample_app[D: effects]() -> web.App[Items[uses D], uses D, Sleeps] {
         web.on_request("GET", "/echo-header", fn(c, r, v) => ok(plain(header(r, "x-test")))),
         web.health_route(checks)
     ]);
+}
+
+# A setup on a database file in the test's own home (home:e2e/items.db), so that the server's worker
+# and its background (each with a context of its own) share the items.
+export fn kept() -> result[Items[uses file.read, file.write]]
+    uses file.read("home:e2e/"), file.write("home:e2e/") {
+    # there already after the first setup (the server's worker and its background run it too)
+    match fs.make_dir(try fs.home_path("e2e")) {
+        case ok() {
+        }
+        case err(_) {
+        }
+    }
+    let db = try sqlite.open(try fs.home_path("e2e/items.db"));
+    let sql = sqlite.sql(
+        "create table if not exists items (id integer primary key, text text not null)"
+    );
+    let _ = try sqlite.exec(db, sql, new list[sqlite.Value]);
+    return ok(new Items { db: db });
+}
+
+# A background: adds the item "from the background" (once, however often the server starts it again).
+export fn note[D: effects](app: Items[uses D]) -> result[void] uses D {
+    let sql = sqlite.sql(
+        "insert into items (id, text) values (1, 'from the background') on conflict do nothing"
+    );
+    let _ = try sqlite.exec(app.db, sql, new list[sqlite.Value]);
+    return ok();
 }
 
 # A setup with a fresh database in memory.

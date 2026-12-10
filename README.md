@@ -61,6 +61,15 @@ workers (1 to 64), for setups whose state is shared, such as a file database. `s
 before serving, so that a failing setup is reported before any request. It runs one more time than
 there are workers.
 
+## A background beside the server
+
+An app that `main` serves with `web.serve_app_background` has a background function: a loop that passes
+on events from outside the requests (a database's notifications, with `sse.publish`), or hands work to
+workers. `with_app_background(setup, app, background, scenario)` serves the app with one worker and runs
+`background` beside it, as `serve_app_background` does: in a process of its own, with a context of its own
+from `setup` (one more run of it), and started again when it returns. What it does reaches the scenario
+through the app, so its setup shares state as `with_app_workers` needs: a file database, not one in memory.
+
 ## Cookies and sessions
 
 A `Server` keeps the cookies its answers set, as a browser does: the next request sends them. A later
@@ -75,6 +84,9 @@ clock. Cookies changed inside a `concurrent_map` task stay in that task's copy.
 
 The server runs in a worker forked from the test, so the app shares the test's fixed clock and seed.
 `now_ms()` is the test's and `time.sleep` returns at once, which keeps times in answers deterministic.
+From vo 0.21.0, what the test sleeps the server sees as well: `time.sleep(1100)` in the scenario lets a
+second pass for the app (a token from an earlier second, an expiry). What the app sleeps itself moves only
+its own clock.
 For each test:
 - an app set up on `sqlite.open_memory()` starts empty
 - an app that keeps files under a `"home:"` or `"config:"` scope gets a fresh directory, removed after

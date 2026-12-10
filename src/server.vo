@@ -57,10 +57,34 @@ export fn with_app_workers[C, E: effects, F: effects, G: effects](
     if n < 1 or n > 64 {
         return err("workers must be 1 to 64");
     }
+    return serving(setup, fn(address) => web.serve_app(address, n, setup, app), scenario);
+}
+
+# As with_app, and runs background beside the server as web.serve_app_background does: in a process of its own, with a context of its own from setup, started again when it ends. What it does reaches the scenario through the app (a file database setup opens, sse.publish).
+#     with_app_background(fn() => err("no db"), web.web_app(new list[web.Route[int]]), fn(n) => ok(), fn(s) { print(s.base); }) == err("setup failed: no db") is true
+export fn with_app_background[C, E: effects, F: effects, G: effects, H: effects](
+    setup: fn() -> result[C] uses F,
+    app: web.App[C, uses E],
+    background: fn(C) -> result[void] uses H,
+    scenario: fn(Server) uses G
+) -> result[void] uses serve("0"), E, F, G, H {
+    return serving(
+        setup,
+        fn(address) => web.serve_app_background(address, 1, setup, app, background),
+        scenario
+    );
+}
+
+# Runs setup once (its failure is the result), serves with serve on a port the system picks in a worker, runs scenario with the server, stops it: ok(), or err when serving failed.
+fn serving[C, F: effects, G: effects, S: effects](
+    setup: fn() -> result[C] uses F,
+    serve: fn(str) -> result[void] uses S,
+    scenario: fn(Server) uses G
+) -> result[void] uses serve("0"), F, G, S {
     let _ = try map_err(setup(), fn(e) => "setup failed: " + e);
     let l = try map_err(tcp.listen("0"), tcp.tcp_error_text);
-    let serving: fn(workers.Link[int, str]) uses serve, E, F = fn(link) {
-        match web.serve_app(tcp.serve_address(l), n, setup, app) {
+    let in_worker: fn(workers.Link[int, str]) uses S = fn(link) {
+        match serve(tcp.serve_address(l)) {
             case ok() {
             }
             case err(e) {
@@ -73,7 +97,10 @@ export fn with_app_workers[C, E: effects, F: effects, G: effects](
             }
         }
     };
-    let w = try map_err(workers.start_worker(serving), fn(e) => "cannot start the server's worker");
+    let w = try map_err(
+        workers.start_worker(in_worker),
+        fn(e) => "cannot start the server's worker"
+    );
     scenario(new Server {
         base: "http://localhost:" + str(l.port),
         port: l.port,

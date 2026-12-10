@@ -11,6 +11,7 @@ FR-008 A Server keeps the cookies its answers set and sends them back: a later v
 FR-009 session(s) is another client of the same server with cookies of its own.
 FR-010 A std.security browser sign-in works through the session cookie.
 FR-011 with_app_workers serves with 1 to 64 workers; another count is refused before anything starts.
+FR-012 with_app_background serves the app as web.serve_app_background does: its background runs beside the server, with a context of its own from setup, and what it does reaches the scenario through the app.
 
 # Checked outside vo by tests/e2e.py, since a vo test cannot observe them from inside:
 #   nothing is left after a test, even a failing one (no process, the port free again);

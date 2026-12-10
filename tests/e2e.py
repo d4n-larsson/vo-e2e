@@ -27,7 +27,7 @@ VO = os.environ.get("VO", "vo")
 QUICK = "--quick" in sys.argv
 SLOW = 20 if any(a in VO + os.environ.get("VO_BIN", "") for a in ("aarch64", "riscv64")) else 1  # under qemu
 SAMPLE = os.path.join(ROOT, "tests", "sample")
-EXPORTS = ["Server", "Answer", "with_app", "with_app_workers", "session", "get", "post", "put", "patch",
+EXPORTS = ["Server", "Answer", "with_app", "with_app_workers", "with_app_background", "session", "get", "post", "put", "patch",
            "delete", "call", "call_with"]
 GRANT = 'uses net("localhost"), serve("0")'
 failures = []
